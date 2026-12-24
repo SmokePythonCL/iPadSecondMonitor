@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Se necesita acceso a la red local para descubrir y conectar con tu PC Linux por Wi-Fi.</string>
+    <string>Se necesita acceso a la red local para descubrir y conectar con tu PC por Wi-Fi.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_ipadmonitor._tcp</string>

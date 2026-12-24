@@ -19,9 +19,15 @@ struct StreamSurfaceView: UIViewRepresentable {
         view.onMultiTouch = { [weak client] slot, phase, nx, ny, pressure in
             client?.sendMultiTouchEvent(slot: slot, phase: phase, normX: nx, normY: ny, pressure: pressure)
         }
+        view.onNeedsKeyframe = { [weak client] in client?.requestKeyframe() }
+        view.onKey = { [weak client] usage, isDown in client?.sendKey(usage, isDown: isDown) }
+        view.onText = { [weak client] text in client?.sendText(text) }
+        view.onKeyboardDismissed = { [weak client] in client?.isOnScreenKeyboardVisible = false }
         client.onVideoFrame = { [weak view] payload in
             view?.render(payload: payload)
         }
+        // The frame that made this view appear was the first keyframe, and nobody was here to draw it
+        client.requestKeyframe()
         return view
     }
 
@@ -29,9 +35,7 @@ struct StreamSurfaceView: UIViewRepresentable {
         uiView.updateFitMode(fitMode)
         uiView.updateTouchMode(touchMode)
         uiView.onToggleMenu = onToggleMenu
-        client.onVideoFrame = { [weak uiView] payload in
-            uiView?.render(payload: payload)
-        }
+        uiView.setKeyboardVisible(client.isOnScreenKeyboardVisible)
     }
 }
 
@@ -40,6 +44,7 @@ final class StreamDisplayView: UIView {
     private let imageView = UIImageView()
     private let h264Layer = AVSampleBufferDisplayLayer()
     private let decoder = H264StreamDecoder()
+    private let onScreenKeyboard = OnScreenKeyboard()
     private let haptics = UIImpactFeedbackGenerator(style: .medium)
 
     private var currentVideoSize: CGSize = .zero
@@ -52,6 +57,16 @@ final class StreamDisplayView: UIView {
     var onTouch: ((UInt8, Float, Float, Float) -> Void)?
     var onMultiTouch: ((UInt8, UInt8, Float, Float, Float) -> Void)?
     var onToggleMenu: (() -> Void)?
+    var onNeedsKeyframe: (() -> Void)? {
+        didSet { decoder.onNeedsKeyframe = onNeedsKeyframe }
+    }
+    var onKey: ((UInt16, Bool) -> Void)? {
+        didSet { onScreenKeyboard.onKey = onKey }
+    }
+    var onText: ((String) -> Void)? {
+        didSet { onScreenKeyboard.onText = onText }
+    }
+    var onKeyboardDismissed: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -72,6 +87,15 @@ final class StreamDisplayView: UIView {
         imageView.isHidden = true
         addSubview(imageView)
 
+        onScreenKeyboard.onDismiss = { [weak self] in
+            // Runs in the middle of a responder change; wait for it to finish
+            DispatchQueue.main.async {
+                self?.becomeFirstResponder()
+                self?.onKeyboardDismissed?()
+            }
+        }
+        addSubview(onScreenKeyboard)
+
         setupGestures()
         haptics.prepare()
     }
@@ -79,6 +103,32 @@ final class StreamDisplayView: UIView {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    // MARK: - Keyboard
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { becomeFirstResponder() }
+    }
+
+    func setKeyboardVisible(_ isVisible: Bool) {
+        guard isVisible != onScreenKeyboard.isFirstResponder else { return }
+        if isVisible {
+            onScreenKeyboard.becomeFirstResponder()
+        } else {
+            _ = onScreenKeyboard.resignFirstResponder()
+        }
+    }
+
+    // HardwareKeyboard already reports these keys. Consuming them here keeps iPadOS from also using
+    // them, for example Tab or the arrows to move the focus around the menu.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {}
+
+    // MARK: - Layout
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -89,14 +139,14 @@ final class StreamDisplayView: UIView {
     }
 
     private func setupGestures() {
-        // Three-finger single tap toggles HUD menu (keeps 1-finger double-tap & 2-finger gestures free for Linux)
+        // Three-finger single tap toggles HUD menu (keeps 1-finger double-tap & 2-finger gestures free for the PC)
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleToggleGesture))
         threeFingerTap.numberOfTapsRequired = 1
         threeFingerTap.numberOfTouchesRequired = 3
         threeFingerTap.cancelsTouchesInView = false
         addGestureRecognizer(threeFingerTap)
 
-        // Long press (0.45s) triggers Linux right-click cleanly with haptic feedback
+        // Long press (0.45s) triggers a right-click cleanly with haptic feedback
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
         longPress.allowableMovement = 12.0
@@ -241,7 +291,8 @@ final class StreamDisplayView: UIView {
             return
         }
         if suppressCurrentTouch {
-            suppressCurrentTouch = false
+            // A finger still down after a scroll must not start moving the pointer
+            suppressCurrentTouch = Self.hasFingersDown(event)
             return
         }
         guard let touch = touches.first else { return }
@@ -263,11 +314,16 @@ final class StreamDisplayView: UIView {
             return
         }
         if suppressCurrentTouch {
-            suppressCurrentTouch = false
+            // A finger still down after a scroll must not start moving the pointer
+            suppressCurrentTouch = Self.hasFingersDown(event)
             return
         }
         guard let touch = touches.first else { return }
         sendTouch(touch, type: TouchActionType.up)
+    }
+
+    private static func hasFingersDown(_ event: UIEvent?) -> Bool {
+        event?.allTouches?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
     }
 
     private func allocateSlot(for touch: UITouch) -> UInt8? {

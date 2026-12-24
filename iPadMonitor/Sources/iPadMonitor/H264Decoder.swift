@@ -9,8 +9,12 @@ final class H264StreamDecoder {
     private var pps: Data?
     private var formatDescription: CMVideoFormatDescription?
     private(set) var videoSize: CGSize = .zero
+    /// Frames that depend on a picture we do not have only show garbage until the next keyframe.
+    private var needsKeyframe = true
+    var onNeedsKeyframe: (() -> Void)?
 
     func reset() {
+        needsKeyframe = true
         sps = nil
         pps = nil
         formatDescription = nil
@@ -24,6 +28,7 @@ final class H264StreamDecoder {
 
         var spsChanged = false
         var ppsChanged = false
+        var hasIDR = false
         var vclNALUs: [Data] = []
         vclNALUs.reserveCapacity(nalus.count)
 
@@ -42,6 +47,7 @@ final class H264StreamDecoder {
                     ppsChanged = true
                 }
             case 1, 5: // Non-IDR slice or IDR keyframe
+                hasIDR = hasIDR || nalType == 5
                 vclNALUs.append(nalu)
             default:
                 break
@@ -51,11 +57,25 @@ final class H264StreamDecoder {
         if (spsChanged || ppsChanged || formatDescription == nil),
            let spsData = sps,
            let ppsData = pps {
+            // Whatever follows belongs to the new parameters and needs its own keyframe
+            formatDescription = nil
+            needsKeyframe = true
             if let desc = createFormatDescription(sps: spsData, pps: ppsData) {
                 formatDescription = desc
                 let dims = CMVideoFormatDescriptionGetDimensions(desc)
                 videoSize = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
             }
+        }
+
+        let renderer = layer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+            needsKeyframe = true
+        }
+        if hasIDR && formatDescription != nil { needsKeyframe = false }
+        if needsKeyframe {
+            onNeedsKeyframe?()
+            return videoSize == .zero ? nil : videoSize
         }
 
         guard let fmt = formatDescription, !vclNALUs.isEmpty else {
@@ -73,10 +93,6 @@ final class H264StreamDecoder {
             return nil
         }
 
-        let renderer = layer.sampleBufferRenderer
-        if renderer.status == .failed {
-            renderer.flush()
-        }
         renderer.enqueue(sampleBuffer)
 
         return videoSize == .zero ? nil : videoSize

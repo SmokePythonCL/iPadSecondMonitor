@@ -8,6 +8,7 @@ enum ConnectionTab: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var client = MonitorClient()
     @State private var selectedTab: ConnectionTab = .usb
     @State private var fitMode: Bool = true
@@ -30,25 +31,32 @@ struct ContentView: View {
             }
         }
         .statusBarHidden(client.isStreaming)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-            pinInput = client.savedPin
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: client.enterForeground()
+            case .background: client.enterBackground()
+            case .inactive: client.resignActive()
+            @unknown default: break
+            }
         }
-        .alert("Autenticación Wi-Fi requerida", isPresented: $client.isPinPromptPresented) {
-            TextField("PIN de 4 dígitos", text: $pinInput)
-                .keyboardType(.numberPad)
+        .onChange(of: client.isStreaming) { _, isStreaming in
+            UIApplication.shared.isIdleTimerDisabled = isStreaming
+        }
+        .alert("Conectar con tu PC", isPresented: $client.isPinPromptPresented) {
+            TextField("PIN", text: $pinInput)
+                .keyboardType(.numbersAndPunctuation)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
             Button("Conectar") {
                 client.submitPin(pinInput)
+                pinInput = ""
             }
             Button("Cancelar", role: .cancel) {
-                client.cancelPinPrompt()
+                client.disconnectConnection()
+                pinInput = ""
             }
         } message: {
-            Text(
-                client.authErrorMessage.isEmpty
-                    ? "Introduce el PIN mostrado en la notificación o terminal de tu PC Linux."
-                    : client.authErrorMessage
-            )
+            Text(client.pinPromptMessage)
         }
     }
 
@@ -78,6 +86,7 @@ struct ContentView: View {
             }
             .padding(.top, 10)
         }
+        .ignoresSafeArea(.keyboard)
     }
 
     private var hudBar: some View {
@@ -129,7 +138,7 @@ struct ContentView: View {
                 .foregroundColor(.white)
                 .cornerRadius(10)
             }
-            .help("Enviar audio de Linux al iPad")
+            .help("Enviar el audio del PC al iPad")
 
             Button(action: {
                 client.touchMode = (client.touchMode == .directTouch) ? .trackpad : .directTouch
@@ -148,6 +157,22 @@ struct ContentView: View {
             }
             .help("Alternar entre pantalla táctil directa y modo puntero")
 
+            if client.hostSupportsKeyboard {
+                Button(action: {
+                    client.isOnScreenKeyboardVisible.toggle()
+                }) {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(client.isOnScreenKeyboardVisible ? Color.blue.opacity(0.6) : Color.white.opacity(0.15))
+                        .foregroundColor(.white)
+                        .cornerRadius(10)
+                }
+                .accessibilityLabel("Teclado en pantalla")
+                .help("Mostrar u ocultar el teclado en pantalla")
+            }
+
             Button(action: {
                 client.requestResetPortal()
             }) {
@@ -159,7 +184,7 @@ struct ContentView: View {
                     .foregroundColor(.white)
                     .cornerRadius(10)
             }
-            .help("Cambiar monitor compartido en KDE")
+            .help("Elegir otra pantalla del PC")
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -292,8 +317,8 @@ struct ContentView: View {
                     .multilineTextAlignment(.leading)
             }
             Spacer()
-            if client.isHostConnected && client.activeTransport == .wifi {
-                Button("Salir") {
+            if client.isReconnecting || client.activeTransport == .wifi {
+                Button(client.isHostConnected ? "Salir" : "Cancelar") {
                     client.disconnectConnection()
                 }
                 .font(.caption.bold())
@@ -319,7 +344,7 @@ struct ContentView: View {
                     Label("Modo Cable USB Automático", systemImage: "cable.connector")
                         .font(.subheadline.bold())
                         .foregroundColor(.white)
-                    Text("Conecta el cable USB al PC Linux. El servicio en segundo plano lo detectará al instante sin PIN.")
+                    Text("Conecta el cable USB al PC. El servicio en segundo plano lo detectará al instante, sin PIN, y dejará el PC emparejado para usarlo también por Wi-Fi.")
                         .font(.caption)
                         .foregroundColor(.gray)
                         .multilineTextAlignment(.center)
@@ -337,7 +362,7 @@ struct ContentView: View {
     private var wifiPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Equipos Linux detectados", systemImage: "bonjour")
+                Label("Equipos detectados", systemImage: "bonjour")
                     .font(.subheadline.bold())
                     .foregroundColor(.white)
                 Spacer()
@@ -422,13 +447,14 @@ struct ContentView: View {
 
     private var connectedControlsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Gestos en pantalla Linux:")
+            Text("Gestos en pantalla:")
                 .font(.caption.bold())
                 .foregroundColor(.gray)
             HStack(spacing: 14) {
                 Label("Táctil / Zoom multitáctil", systemImage: "hand.tap")
                 Label("Mantener = Clic der.", systemImage: "hand.point.up.left.fill")
                 Label("3 dedos = Menú", systemImage: "hand.raised.fingers.spread")
+                Label("Teclado: ⌘ = Ctrl", systemImage: "keyboard")
             }
             .font(.caption2)
             .foregroundColor(.white.opacity(0.8))
@@ -467,7 +493,7 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "display.and.arrow.down")
                         .font(.title3)
-                    Text("Iniciar Pantalla en Linux")
+                    Text("Iniciar pantalla")
                         .font(.headline)
                 }
                 .foregroundColor(.white)
@@ -483,7 +509,7 @@ struct ContentView: View {
                 Button(action: {
                     client.requestResetPortal()
                 }) {
-                    Label("Cambiar pantalla / reiniciar permisos KDE", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Elegir otra pantalla del PC", systemImage: "arrow.triangle.2.circlepath")
                         .font(.caption)
                         .foregroundColor(.gray)
                 }
@@ -525,7 +551,7 @@ private struct MonitorLogoView: View {
                 .frame(width: 176 * s, height: 22 * s)
                 .offset(x: 318 * s, y: 566 * s)
 
-            // Primary Linux display
+            // Primary PC display
             RoundedRectangle(cornerRadius: 28 * s, style: .continuous)
                 .fill(Color(red: 0.06, green: 0.12, blue: 0.22))
                 .frame(width: 480 * s, height: 300 * s)
