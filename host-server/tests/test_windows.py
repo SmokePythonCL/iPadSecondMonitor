@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import socket
 import sys
 import threading
 import time
@@ -16,6 +17,7 @@ import windows_api as api
 import windows_backend
 import windows_display
 import windows_input
+from channel import SocketChannel
 from windows_display import Monitor, choose_monitor
 
 PRIMARY = Monitor(1, r"\\.\DISPLAY1", "Intel(R) UHD Graphics", 0, 0, 1920, 1080, True)
@@ -218,6 +220,26 @@ class TestRealWindows(unittest.TestCase):
         controller.handle_multitouch(0, protocol.TOUCH_UP, 0.55, 0.5)
         keyboard.key(0xE1, True)
         keyboard.key(0xE1, False)
+
+    def test_desktop_is_captured_and_encoded(self) -> None:
+        from video_pipeline import VideoStreamer
+
+        ours, theirs = socket.socketpair()
+        ipad = fakes.FakeIPad(theirs)
+        writer = protocol.PacketWriter(SocketChannel(ours))
+        capture = self.backend.open_capture((640, 480), threading.Event())
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=VideoStreamer(self.backend).run, args=(capture, writer, protocol.CODEC_AUTO, True, stop)
+        )
+        thread.start()
+        try:
+            self.assertTrue(fakes.wait_until(lambda: ipad.frames() > 0, 40), "no llegó ningún frame")
+            print(f"Captura real: {ipad.statuses()}")
+        finally:
+            stop.set()
+            thread.join(10)
+            writer.close()
 
     def test_gstreamer_elements_exist(self) -> None:
         from gst_support import ensure_gst_initialized

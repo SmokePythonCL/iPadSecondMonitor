@@ -188,7 +188,7 @@ class TestStandby(unittest.TestCase):
     def test_heavy_modules_stay_unloaded(self) -> None:
         code = (
             "import sys; sys.path.insert(0, sys.argv[1]); import host_daemon, backend; backend.create_backend(); "
-            "loaded = {'gi', 'dbus', 'gstreamer_libs'} & set(sys.modules); assert not loaded, loaded"
+            "loaded = {'gi', 'dbus'} & set(sys.modules); assert not loaded, loaded"
         )
         result = subprocess.run([sys.executable, "-c", code, str(SERVER_DIR)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

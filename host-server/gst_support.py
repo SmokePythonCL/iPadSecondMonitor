@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import sys
 import threading
 from typing import Any
 
@@ -11,27 +9,11 @@ _gst: Any = None
 _gst_lock = threading.Lock()
 
 
-def _activate_windows_wheels() -> None:
-    """The PyPI wheels keep gi, typelibs and plugins in their own folders; expose them."""
-    import gstreamer_libs
-
-    env = gstreamer_libs.gstreamer_env()
-    os.environ.update(env)
-    for path in reversed(env.get("PYTHONPATH", "").split(os.pathsep)):
-        if path and path not in sys.path:
-            sys.path.insert(0, path)
-    for path in env.get("PATH", "").split(os.pathsep):
-        if "gstreamer" in path and os.path.isdir(path):
-            os.add_dll_directory(path)  # type: ignore[attr-defined]
-
-
 def ensure_gst_initialized() -> Any:
     """Import and initialize GStreamer only when a stream starts."""
     global _gst
     with _gst_lock:
         if _gst is None:
-            if sys.platform == "win32":
-                _activate_windows_wheels()
             import gi
 
             gi.require_version("Gst", "1.0")
