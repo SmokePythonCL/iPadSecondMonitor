@@ -144,7 +144,9 @@ class TestWindowsInput(RecordedTestCase):
         self.input.handle_event(protocol.TOUCH_DOWN, 0.5, 0.5)
         self.input.handle_multitouch(0, protocol.TOUCH_DOWN, 0.5, 0.5)
         self.user32.accept_touch = False
-        self.input.close()
+        with mock.patch("builtins.print") as reported:
+            self.input.close()
+        self.assertIn("error 87", str(reported.call_args_list))
         self.assertEqual(self.user32.inputs[-1][1], windows_input.MOUSE_LEFTUP)
 
     def test_scroll_directions(self) -> None:
