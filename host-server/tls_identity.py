@@ -83,9 +83,11 @@ def load_identity() -> HostIdentity:
     path = get_config_dir() / "identity.pem"
     try:
         if not path.exists():
-            write_private_file(path, _generate())
+            write_private_file(path, _generate(), replace=False)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
+        # A resumed session never shows the certificate the iPad has to check
+        context.num_tickets = 0
         context.load_cert_chain(path)
         pem = path.read_text("ascii")
         certificate = ssl.PEM_cert_to_DER_cert(pem[pem.index("-----BEGIN CERTIFICATE-----") :])

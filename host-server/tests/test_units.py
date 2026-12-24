@@ -58,6 +58,28 @@ class TestConfig(unittest.TestCase):
         config_manager.save_config(cfg)
         self.assertIsNone(config_manager.get_restore_token())
 
+    def test_read_error_never_replaces_the_pin(self) -> None:
+        config_manager.set_pin("4829")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("en uso")):
+            with self.assertRaises(PermissionError):
+                config_manager.load_config()
+        self.assertEqual(config_manager.load_config()["pin"], "4829")
+
+    def test_corrupt_file_is_kept_aside(self) -> None:
+        config_manager.load_config()
+        (self.directory / "config.json").write_text("{roto")
+        config_manager.load_config()
+        self.assertEqual((self.directory / "config.json.bak").read_text(), "{roto")
+
+    def test_processes_starting_together_agree(self) -> None:
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import config_manager, tls_identity; "
+            "print(config_manager.load_config()['pin'], tls_identity.load_identity().fingerprint.hex())"
+        )
+        command = [sys.executable, "-c", code, str(SERVER_DIR)]
+        processes = [subprocess.Popen(command, stdout=subprocess.PIPE, text=True) for _ in range(6)]
+        self.assertEqual(len({process.communicate()[0] for process in processes}), 1)
+
     @unittest.skipUnless(LINUX, "permisos POSIX")
     def test_secrets_are_owner_only(self) -> None:
         config_manager.load_config()
@@ -102,6 +124,19 @@ class TestChannel(unittest.TestCase):
         self.assertFalse(writer.send_mjpeg(b"x" * 20_000_000))
         self.assertTrue(channel.closed)
 
+    def test_dripping_peer_hits_the_deadline(self) -> None:
+        channel = SocketChannel(self.ours)
+        stop = threading.Event()
+
+        def drip() -> None:
+            while not stop.wait(0.05):
+                self.theirs.send(b"x")
+
+        threading.Thread(target=drip, daemon=True).start()
+        self.addCleanup(stop.set)
+        with self.assertRaises(TimeoutError):
+            channel.recv_exact(1000, timeout=0.3)
+
     def test_read_timeout(self) -> None:
         with self.assertRaises(TimeoutError):
             SocketChannel(self.ours).recv_exact(1, timeout=0.05)
@@ -128,6 +163,20 @@ class TestPinGuard(unittest.TestCase):
         self.assertEqual(self.guard.seconds_locked("a"), PinGuard.MAX_LOCK_S)
         self.now += PinGuard.MAX_LOCK_S
         self.assertEqual(self.guard.seconds_locked("a"), 0)
+
+    def test_old_mistakes_are_forgotten(self) -> None:
+        for index in range(PinGuard.GLOBAL * 2):
+            self.fail(f"10.0.0.{index}", 1)
+            self.now += 86_400
+        self.assertEqual(self.guard.seconds_locked("10.0.0.99"), 0)
+
+    def test_strangers_cannot_lock_out_a_known_ipad(self) -> None:
+        self.guard.record_success("ipad")
+        for index in range(PinGuard.GLOBAL):
+            self.fail(f"10.0.0.{index}", 1)
+        self.assertEqual(self.guard.seconds_locked("ipad"), 0)
+        self.fail("ipad", PinGuard.PER_ADDRESS)
+        self.assertGreater(self.guard.seconds_locked("ipad"), 0)
 
     def test_changing_address_does_not_help(self) -> None:
         for index in range(PinGuard.GLOBAL):

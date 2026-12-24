@@ -57,17 +57,20 @@ def _bind_kwin_output(bus: Any, device_name: str, output_name: str) -> None:
     )
     for _ in range(25):
         for sys_name in manager.Get("org.kde.KWin.InputDeviceManager", "devicesSysNames"):
-            device = dbus.Interface(
-                bus.get_object("org.kde.KWin", f"/org/kde/KWin/InputDevice/{sys_name}"),
-                "org.freedesktop.DBus.Properties",
-            )
-            if str(device.Get(device_iface, "name")) != device_name:
-                continue
             try:
-                device.Set(device_iface, "mapToWorkspace", dbus.Boolean(False))
+                device = dbus.Interface(
+                    bus.get_object("org.kde.KWin", f"/org/kde/KWin/InputDevice/{sys_name}"),
+                    "org.freedesktop.DBus.Properties",
+                )
+                if str(device.Get(device_iface, "name")) != device_name:
+                    continue
+                try:
+                    device.Set(device_iface, "mapToWorkspace", dbus.Boolean(False))
+                except dbus.DBusException:
+                    pass  # Property absent in older KWin releases
+                device.Set(device_iface, "outputName", dbus.String(output_name))
             except dbus.DBusException:
-                pass  # Property absent in older KWin releases
-            device.Set(device_iface, "outputName", dbus.String(output_name))
+                continue  # It went away while we looked, as the devices of the previous stream do
             print(f"[Input] 🎯 '{device_name}' vinculado a {output_name} ({sys_name}).")
             return
         time.sleep(0.08)

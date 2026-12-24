@@ -132,6 +132,7 @@ class INPUT(ctypes.Structure):
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
+MAX_BATCH = 512
 
 DPI_AWARENESS_PER_MONITOR_V2 = -4
 _user32: Any = None
@@ -167,7 +168,9 @@ def wide_string(buffer: Any) -> str:
 
 
 def send_input(*events: INPUT) -> None:
-    """Inject events as one uninterrupted batch."""
-    batch = (INPUT * len(events))(*events)
-    if user32().SendInput(len(events), batch, ctypes.sizeof(INPUT)) != len(events):
-        raise OSError(f"SendInput fue bloqueado (error {last_error()})")
+    """Inject events in order, in batches small enough for the system queue."""
+    for start in range(0, len(events), MAX_BATCH):
+        chunk = events[start : start + MAX_BATCH]
+        batch = (INPUT * len(chunk))(*chunk)
+        if user32().SendInput(len(chunk), batch, ctypes.sizeof(INPUT)) != len(chunk):
+            raise OSError(f"SendInput fue bloqueado (error {last_error()})")

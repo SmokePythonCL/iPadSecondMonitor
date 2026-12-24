@@ -44,13 +44,17 @@ class _ZeroconfPublisher:
         service_type = "_ipadmonitor._tcp.local."
         self._info = ServiceInfo(
             service_type,
-            f"{service_name}.{service_type}",
+            f"{service_name.replace('.', '-')}.{service_type}",
             port=port,
             parsed_addresses=addresses,
             properties={"proto": "3"},
         )
         self._zeroconf = Zeroconf()
-        self._zeroconf.register_service(self._info, allow_name_change=True)
+        try:
+            self._zeroconf.register_service(self._info, allow_name_change=True)
+        except BaseException:
+            self._zeroconf.close()
+            raise
 
     def close(self) -> None:
         self._zeroconf.unregister_service(self._info)
@@ -66,6 +70,7 @@ class WindowsBackend:
     def __init__(self, monitor: str | None = None) -> None:
         self._requested_monitor = monitor
         self._skip = 0
+        self._pin_notice = threading.Lock()
 
     def prepare(self) -> None:
         enable_dpi_awareness()
@@ -91,6 +96,7 @@ class WindowsBackend:
 
     def forget_display_choice(self) -> None:
         """There is no system dialog to choose from, so move on to the next monitor."""
+        self._requested_monitor = None
         self._skip += 1
 
     def create_input(self, capture: WindowsCapture) -> WindowsInput:
@@ -119,6 +125,9 @@ class WindowsBackend:
         return PipelineSource("wasapi2src loopback=true low-latency=true")
 
     def notify_pin(self, client_ip: str, pin: str) -> None:
+        if not self._pin_notice.acquire(blocking=False):
+            return  # The previous one is still open
+
         def show() -> None:
             user32().MessageBoxW(
                 None,
@@ -126,6 +135,7 @@ class WindowsBackend:
                 "iPad Second Monitor",
                 MB_ICONINFORMATION | MB_SETFOREGROUND,
             )
+            self._pin_notice.release()
 
         # The box stays until dismissed, so it cannot hold up the connection it is about
         threading.Thread(target=show, name="pin-notice", daemon=True).start()
@@ -137,6 +147,6 @@ class WindowsBackend:
             return _ZeroconfPublisher(service_name, port, get_local_ipv4_addresses())
         except ImportError:
             print("[Wi-Fi] Aviso: falta el paquete zeroconf; conecta manualmente por IP.")
-        except (OSError, ValueError, RuntimeError) as exc:
+        except Exception as exc:  # zeroconf has its own hierarchy, and discovery is optional
             print(f"[Wi-Fi] Aviso: no se pudo anunciar el servicio ({exc}).")
         return None

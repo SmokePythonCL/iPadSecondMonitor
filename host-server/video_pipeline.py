@@ -14,7 +14,7 @@ from protocol import CODEC_MJPEG, PacketWriter
 
 PULL_TIMEOUT_NS = 100_000_000
 FIRST_FRAME_TIMEOUT_S = 8.0
-# A pipeline that ran this long was fine; restart it as is instead of blaming its encoder
+# A pipeline that delivered frames for this long is restarted as is
 HEALTHY_RUN_S = 10.0
 MIN_KEYFRAME_INTERVAL_S = 0.25
 STATS_INTERVAL_S = 30.0
@@ -35,6 +35,7 @@ class EncoderChain:
 class _Outcome(Enum):
     STOPPED = auto()
     FAILED = auto()
+    INTERRUPTED = auto()  # It had been working, so its encoder is not to blame
 
 
 def h264_chain(candidate: EncoderCandidate) -> EncoderChain:
@@ -84,10 +85,12 @@ class VideoStreamer:
         gst = ensure_gst_initialized()
         chains = encoder_chains(gst, self._backend, codec_pref, is_wifi)
         while chains:
-            started = time.monotonic()
-            if self._run_chain(gst, chains[0], capture, writer, stop) is _Outcome.STOPPED:
+            if stop.is_set() or capture.closed.is_set() or writer.closed:
                 return
-            if time.monotonic() - started < HEALTHY_RUN_S:
+            outcome = self._run_chain(gst, chains[0], capture, writer, stop)
+            if outcome is _Outcome.STOPPED:
+                return
+            if outcome is _Outcome.FAILED:
                 chains.pop(0)
         raise CaptureError("No se pudo codificar la pantalla. Revisa el registro del PC.")
 
@@ -125,7 +128,7 @@ class VideoStreamer:
         started = stats_since = time.monotonic()
         last_keyframe_request = float("-inf")
         frames = 0
-        streaming = False
+        streaming_since: float | None = None
         while not (stop.is_set() or capture.closed.is_set() or writer.closed):
             now = time.monotonic()
             if self._keyframe_requested.is_set() and now - last_keyframe_request >= MIN_KEYFRAME_INTERVAL_S:
@@ -137,19 +140,20 @@ class VideoStreamer:
             pulled = pull_bytes(gst, sink, PULL_TIMEOUT_NS)
             if pulled is None:
                 failure = poll_failure(gst, pipeline)
-                if failure is None and not streaming and now - started > FIRST_FRAME_TIMEOUT_S:
+                if failure is None and streaming_since is None and now - started > FIRST_FRAME_TIMEOUT_S:
                     failure = "no llegó ningún frame"
                 if failure is not None:
                     # Closing the capture also ends its pipeline, which is not an encoder failure
                     if capture.closed.wait(0.2):
                         break
                     print(f"[Stream] {chain.label} se detuvo: {failure}.")
-                    return _Outcome.FAILED
+                    worked = streaming_since is not None and now - streaming_since >= HEALTHY_RUN_S
+                    return _Outcome.INTERRUPTED if worked else _Outcome.FAILED
                 continue
 
             payload, is_keyframe = pulled
-            if not streaming:
-                streaming = True
+            if streaming_since is None:
+                streaming_since = now
                 print(f"[Stream] 🚀 Transmitiendo con {chain.label}.")
                 writer.send_status(f"Transmisión activa ({chain.label}).")
             sent = writer.send_h264(payload, is_keyframe) if chain.is_h264 else writer.send_mjpeg(payload)

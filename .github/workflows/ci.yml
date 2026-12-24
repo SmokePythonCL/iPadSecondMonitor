@@ -21,10 +21,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            python3-gi python3-dbus gir1.2-gstreamer-1.0 libxkbcommon0 xkb-data openssl \
+            python3-gi python3-dbus gir1.2-gstreamer-1.0 libxkbcommon0 xkb-data openssl dbus \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
       - name: Test
-        run: /usr/bin/python3 -m unittest discover -s host-server/tests -v
+        run: dbus-run-session -- /usr/bin/python3 -m unittest discover -s host-server/tests -v
       - name: Check shell scripts
         run: shellcheck scripts/*.sh host-server/*.sh
 

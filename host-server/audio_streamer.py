@@ -60,7 +60,8 @@ class AudioStreamer:
                 "appsink name=sink emit-signals=false sync=false max-buffers=4 drop=true"
             )
             sink = pipeline.get_by_name("sink")
-            pipeline.set_state(gst.State.PLAYING)
+            if pipeline.set_state(gst.State.PLAYING) == gst.StateChangeReturn.FAILURE:
+                raise RuntimeError(poll_failure(gst, pipeline) or "la fuente de audio no arrancó")
             while not stop.is_set():
                 pulled = pull_bytes(gst, sink, PULL_TIMEOUT_NS)
                 if pulled is not None:

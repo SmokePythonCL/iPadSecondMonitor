@@ -157,7 +157,7 @@ class FakeIPad:
         threading.Thread(target=self._read_loop, daemon=True).start()
 
     @classmethod
-    def over_wifi(cls, port: int, pin: str, answers_pings: bool = True) -> FakeIPad:
+    def over_wifi(cls, port: int, pin: str | None, answers_pings: bool = True) -> FakeIPad:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE

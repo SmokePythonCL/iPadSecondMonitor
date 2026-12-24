@@ -58,6 +58,7 @@ def get_local_ipv4_addresses() -> list[str]:
 class _Failures:
     count: int = 0
     locked_until: float = 0.0
+    last: float = 0.0
 
 
 class PinGuard:
@@ -67,32 +68,45 @@ class PinGuard:
     GLOBAL = 20
     BASE_LOCK_S = 30.0
     MAX_LOCK_S = 900.0
+    FORGET_AFTER_S = 3600.0
     _EVERYONE = "*"
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._lock = threading.Lock()
         self._failures: dict[str, _Failures] = {}
+        self._known: set[str] = set()
 
     def seconds_locked(self, address: str) -> float:
         with self._lock:
             now = self._clock()
-            entries = (self._failures.get(key) for key in (address, self._EVERYONE))
+            # An address that has proven the PIN answers only for its own mistakes, so that a
+            # stranger's guesses cannot keep the owner out
+            keys = (address,) if address in self._known else (address, self._EVERYONE)
+            entries = [self._failures.get(key) for key in keys]
             return max([0.0, *(entry.locked_until - now for entry in entries if entry)])
 
     def record_failure(self, address: str) -> None:
         with self._lock:
+            now = self._clock()
+            self._failures = {
+                key: entry
+                for key, entry in self._failures.items()
+                if now < max(entry.locked_until, entry.last) + self.FORGET_AFTER_S
+            }
             for key, limit in ((address, self.PER_ADDRESS), (self._EVERYONE, self.GLOBAL)):
                 entry = self._failures.setdefault(key, _Failures())
                 entry.count += 1
+                entry.last = now
                 if entry.count >= limit:
                     lock = min(self.MAX_LOCK_S, self.BASE_LOCK_S * 2.0 ** (entry.count - limit))
-                    entry.locked_until = self._clock() + lock
+                    entry.locked_until = now + lock
 
     def record_success(self, address: str) -> None:
         # The global count stays: one paired iPad must not reset an attacker's budget
         with self._lock:
             self._failures.pop(address, None)
+            self._known.add(address)
 
 
 class WifiServer:
@@ -126,8 +140,10 @@ class WifiServer:
         """Bind, advertise and accept. Raises OSError if the port is taken."""
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            # On Windows this option would let another program take over the port
-            if not hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                # On Windows, SO_REUSEADDR lets another program take over the port
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
                 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind(("0.0.0.0", self.port))
             server.listen(MAX_PENDING_CLIENTS)
@@ -202,7 +218,9 @@ class WifiServer:
             client.sendall(struct.pack(">BH", OP_STATUS, len(text)) + text)
             client.shutdown(socket.SHUT_WR)
             # Closing with unread data resets the connection and can discard the message
-            while client.recv(4096):
+            client.settimeout(1.0)
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and client.recv(4096):
                 pass
             return None
         return SocketChannel(self._identity.context.wrap_socket(client, server_side=True))
@@ -239,19 +257,18 @@ class WifiServer:
         return False
 
     def _read_response(self, channel: SocketChannel, deadline: float, address: str) -> bytes | None:
-        while True:
+        while time.monotonic() < deadline:
             try:
                 opcode = channel.recv_exact(1, SAVED_PIN_TIMEOUT_S)[0]
             except TimeoutError:
                 # A paired iPad answers right away; a slow answer means someone has to read the PIN
                 self._notify_pin(address)
-                if time.monotonic() > deadline:
-                    raise
                 continue
             if opcode == OP_AUTH_RESPONSE:
                 return channel.recv_exact(32, HANDSHAKE_TIMEOUT_S)
             if opcode not in (OP_CMD_ACK, OP_PONG):
                 return None
+        return None
 
     def _notify_pin(self, address: str) -> None:
         now = time.monotonic()

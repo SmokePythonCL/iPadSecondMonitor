@@ -76,7 +76,9 @@ def read_mux_plist(sock: socket.socket) -> tuple[int, dict]:
 
 def _open_mux_socket() -> socket.socket:
     if sys.platform == "win32":
-        return socket.create_connection(USBMUXD_WINDOWS_ADDRESS, timeout=REPLY_TIMEOUT_S)
+        tunnel = socket.create_connection(USBMUXD_WINDOWS_ADDRESS, timeout=REPLY_TIMEOUT_S)
+        tunnel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return tunnel
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(REPLY_TIMEOUT_S)
     try:

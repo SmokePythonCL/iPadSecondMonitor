@@ -109,9 +109,12 @@ class WindowsInput:
                 self._contacts[slot] = self._pixel(nx, ny)
                 self._inject({})
             elif phase == TOUCH_UP and slot in self._contacts:
-                # Windows rejects an UP that is not where the contact last was
-                self._inject({slot: POINTER_UP})
-                self._contacts.pop(slot, None)
+                self._lift(slot)
+
+    def _lift(self, slot: int) -> None:
+        # Windows rejects an UP that is not where the contact last was
+        self._inject({slot: POINTER_UP})
+        self._contacts.pop(slot, None)
 
     def _inject(self, changes: dict[int, int]) -> None:
         """Report one frame. Every active contact must be in it, even the ones that did not change."""
@@ -181,16 +184,17 @@ class WindowsInput:
             send_input(self._mouse(flag, data=delta))
 
     def _release_contacts(self) -> None:
-        for slot in list(self._contacts):
-            self.handle_multitouch(slot, TOUCH_UP, 0.0, 0.0)
+        with self._lock:
+            while self._contacts:
+                self._lift(next(iter(self._contacts)))
 
     def close(self) -> None:
         self._ticker.close()
-        try:
-            self._release_contacts()
-            self._release_left()
-        except OSError as exc:
-            print(f"[Input] {exc}")
+        for release in (self._release_contacts, self._release_left):
+            try:
+                release()
+            except OSError as exc:
+                print(f"[Input] {exc}")
 
 
 class WindowsKeyboard:

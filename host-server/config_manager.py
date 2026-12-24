@@ -7,12 +7,14 @@ import os
 import secrets
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 DEFAULT_USB_PORT = 8888
 DEFAULT_WIFI_PORT = 8889
 
+_READ_ATTEMPTS = 5
 _update_lock = threading.RLock()
 
 
@@ -38,17 +40,35 @@ def generate_short_pin() -> str:
             return pin
 
 
+def _read_config(path: Path) -> dict[str, Any]:
+    """Read the saved values. An unreadable file raises instead of being taken for an empty one."""
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            content = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            # Windows refuses access for an instant while another process replaces the file
+            if attempt == _READ_ATTEMPTS - 1:
+                raise
+            time.sleep(0.05)
+    try:
+        loaded = json.loads(content)
+        if isinstance(loaded, dict):
+            return loaded
+    except ValueError:
+        pass
+    backup = path.with_name(path.name + ".bak")
+    path.replace(backup)
+    print(f"[Config] {path} estaba dañado; se guardó en {backup} y se generan valores nuevos, incluido el PIN.")
+    return {}
+
+
 def load_config() -> dict[str, Any]:
     """Load persisted configuration or initialize defaults with a secure PIN."""
     path = get_config_path()
-    data: dict[str, Any] = {}
-    if path.exists():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except (OSError, ValueError) as exc:
-            print(f"[Config] {path} ilegible ({exc}); se generan valores nuevos, incluido el PIN.")
+    data = _read_config(path)
 
     changed = False
     if not isinstance(data.get("pin"), str) or not data["pin"]:
@@ -65,24 +85,42 @@ def load_config() -> dict[str, Any]:
         changed = True
 
     if changed:
-        save_config(data)
+        if path.exists():
+            save_config(data)
+        elif not write_private_file(path, _serialize(data), replace=False):
+            return load_config()  # Another process created it first, and its PIN is the valid one
     return data
 
 
-def write_private_file(path: Path, content: str) -> None:
-    """Replace a file atomically; it is never readable by other users, not even briefly."""
+def write_private_file(path: Path, content: str, replace: bool = True) -> bool:
+    """Write a file atomically; it is never readable by other users, not even briefly.
+
+    With ``replace=False`` an existing file wins, and the result says whether ours was written.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(path.name + ".tmp")
-    tmp_path.unlink(missing_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{secrets.token_hex(6)}.tmp")
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
-    tmp_path.replace(path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        if replace:
+            tmp_path.replace(path)
+        else:
+            os.link(tmp_path, path)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _serialize(data: dict[str, Any]) -> str:
+    return json.dumps(data, indent=2) + "\n"
 
 
 def save_config(data: dict[str, Any]) -> None:
     """Persist config atomically with restrictive owner-only permissions."""
-    write_private_file(get_config_path(), json.dumps(data, indent=2) + "\n")
+    write_private_file(get_config_path(), _serialize(data))
 
 
 def set_pin(new_pin: str) -> dict[str, Any]:

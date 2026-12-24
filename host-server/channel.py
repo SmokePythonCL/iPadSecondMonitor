@@ -26,6 +26,7 @@ class SocketChannel:
         self._send_timeout = send_timeout
         self._lock = threading.Lock()
         self._closed = False
+        self._waiters = 0
         sock.setblocking(False)
 
     @property
@@ -47,11 +48,12 @@ class SocketChannel:
                 except (BlockingIOError, InterruptedError):
                     wait_write = waits_to_write
                 fd = self._sock.fileno()
+                self._waiters += 1
 
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                raise TimeoutError("El par remoto no responde")
             try:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise TimeoutError("El par remoto no responde")
                 if wait_write:
                     # Windows reports a failed connection through the "exceptional" set
                     select.select([], [fd], [fd], remaining)
@@ -59,13 +61,30 @@ class SocketChannel:
                     select.select([fd], [], [], remaining)
             except ValueError as exc:
                 raise ConnectionError("Canal cerrado") from exc
+            finally:
+                with self._lock:
+                    self._waiters -= 1
+                    self._release_if_idle()
+
+    def _release_if_idle(self) -> None:
+        """Free the descriptor once nobody waits on it; its number could be reused under a waiter."""
+        if self._closed and self._waiters == 0:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
 
     def recv_exact(self, n: int, timeout: float | None = None) -> bytes:
-        """Read exactly n bytes, or raise ConnectionError on EOF and TimeoutError on a silent peer."""
+        """Read exactly n bytes, or raise ConnectionError on EOF.
+
+        Raises TimeoutError if they have not all arrived within ``timeout``, however steadily they drip.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
         chunks: list[bytes] = []
         remaining = n
         while remaining > 0:
-            chunk = self._run(lambda: self._sock.recv(remaining), timeout, waits_to_write=False)
+            left = None if deadline is None else deadline - time.monotonic()
+            chunk = self._run(lambda: self._sock.recv(remaining), left, waits_to_write=False)
             if not chunk:
                 raise ConnectionError("Conexión cerrada por el par remoto")
             chunks.append(chunk)
@@ -89,8 +108,11 @@ class SocketChannel:
                 if self._closed:
                     return
                 self._sock.shutdown(socket.SHUT_WR)
-            while self._run(lambda: self._sock.recv(4096), timeout, waits_to_write=False):
-                pass
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                left = deadline - time.monotonic()
+                if not self._run(lambda: self._sock.recv(4096), left, waits_to_write=False):
+                    break
         except (OSError, ValueError):
             pass
         self.close()
@@ -105,10 +127,7 @@ class SocketChannel:
                 self._sock.shutdown(socket.SHUT_RDWR)
             except (OSError, ValueError):
                 pass
-            try:
-                self._sock.close()
-            except OSError:
-                pass
+            self._release_if_idle()
 
 
 def tune_tcp_socket(sock: socket.socket) -> None:

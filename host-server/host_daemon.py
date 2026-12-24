@@ -68,7 +68,7 @@ class HostDaemon:
         session = ActiveSession(self._backend, channel, writer, label, peer, is_wifi, fingerprint)
         if not self._claim(session):
             writer.send_status("Ya hay otro iPad conectado a este PC.")
-            writer.close()
+            channel.finish()
             return
         try:
             session.run()
@@ -156,10 +156,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-mdns", action="store_true", help="Desactiva el anuncio Bonjour/mDNS")
     parser.add_argument("--show-pin", action="store_true", help="Muestra el PIN actual e IPs Wi-Fi y sale")
     parser.add_argument("--set-pin", type=str, help="Define un nuevo PIN Wi-Fi (mínimo 4 caracteres) y sale")
-    parser.add_argument("--reset-portal", action="store_true", help="Olvida la pantalla elegida y sale")
     if sys.platform == "win32":
         parser.add_argument("--list-monitors", action="store_true", help="Lista los monitores capturables y sale")
         parser.add_argument("--monitor", help="Monitor a capturar, p. ej. \\\\.\\DISPLAY2 (por defecto: automático)")
+    else:
+        parser.add_argument("--reset-portal", action="store_true", help="Olvida la pantalla elegida y sale")
     return parser.parse_args()
 
 
@@ -209,7 +210,7 @@ def main() -> int:
         return 0
 
     backend = create_backend(getattr(args, "monitor", None))
-    if args.reset_portal:
+    if getattr(args, "reset_portal", False):
         backend.forget_display_choice()
         print("Selección de pantalla reiniciada.")
         return 0

@@ -63,12 +63,11 @@ class MediaRun:
     def start(self) -> None:
         self._thread.start()
 
-    def stop(self) -> None:
-        """Cancel, even while the desktop dialog is still open, and wait for the cleanup."""
+    def stop(self) -> bool:
+        """Cancel, even while the desktop dialog is still open. Returns whether it finished cleaning up."""
         self._cancel.set()
         self._thread.join(MEDIA_STOP_TIMEOUT_S)
-        if self._thread.is_alive():
-            print("[Sesión] Aviso: la captura anterior sigue cerrándose.")
+        return not self._thread.is_alive()
 
     def request_keyframe(self) -> None:
         self._streamer.request_keyframe()
@@ -264,5 +263,7 @@ class ActiveSession:
     def _stop_media(self) -> None:
         self._audio.stop()
         media, self._media = self._media, None
-        if media is not None:
-            media.stop()
+        if media is not None and not media.stop():
+            # Starting over now would mix two streams in one connection
+            print("[Sesión] La captura no terminó de cerrarse; se corta la conexión.")
+            self._writer.close()

@@ -155,8 +155,8 @@ def _system_layout() -> tuple[str, str]:
         output = subprocess.run(["localectl", "status"], capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         output = ""
-    layout = re.search(r"X11 Layout:\s*([\w-]+)", output)
-    variant = re.search(r"X11 Variant:\s*([\w-]+)", output)
+    layout = re.search(r"X11 Layout:[ \t]*([\w-]+)", output)
+    variant = re.search(r"X11 Variant:[ \t]*([\w-]+)", output)
     return (layout.group(1) if layout else "us", variant.group(1) if variant else "")
 
 

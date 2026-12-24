@@ -26,6 +26,8 @@ if (-not (Test-Path $Python)) {
     }
     Invoke-Checked "py" @("-3.13", "-m", "venv", $Venv)
 }
+& $Python -c "import struct, sys; sys.exit(struct.calcsize('P') != 8 or sys.version_info[:2] != (3, 13))"
+if ($LASTEXITCODE -ne 0) { throw "Se necesita Python 3.13 de 64 bits. Borra $Venv e instala esa versión." }
 Invoke-Checked $Python @("-m", "pip", "install", "--upgrade", "-r", (Join-Path $HostDir "requirements-windows.txt"))
 
 if ($Autostart) {

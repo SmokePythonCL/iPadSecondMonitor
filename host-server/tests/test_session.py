@@ -19,10 +19,18 @@ import session
 import wifi_server
 from backend import EncoderCandidate
 from config_manager import set_pin
+from gst_support import ensure_gst_initialized
 from host_daemon import HostDaemon
 from tls_identity import load_identity
 
 PIN = "4829"
+
+
+def setUpModule() -> None:
+    # The first use of GStreamer scans every plugin, which takes longer than these tests wait
+    gst = ensure_gst_initialized()
+    for element in ("videotestsrc", "videoconvert", "x264enc", "h264parse", "jpegenc", "appsink"):
+        gst.ElementFactory.make(element, None)
 
 
 class DaemonTestCase(unittest.TestCase):
@@ -47,7 +55,7 @@ class DaemonTestCase(unittest.TestCase):
         self.addCleanup(ipad.close)
         return ipad
 
-    def connect_wifi(self, pin: str = PIN, **options: bool) -> FakeIPad:
+    def connect_wifi(self, pin: str | None = PIN, **options: bool) -> FakeIPad:
         ipad = FakeIPad.over_wifi(self.daemon.wifi_port, pin, **options)
         self.addCleanup(ipad.close)
         return ipad
@@ -295,6 +303,22 @@ class TestWifi(DaemonTestCase):
             other = self.connect_wifi()
             self.assertTrue(other.disconnected.wait(5))
         self.assertIn("Ya hay otro iPad", other.statuses())
+
+    def test_chatty_client_cannot_hold_a_slot(self) -> None:
+        with mock.patch.object(wifi_server, "PIN_ENTRY_TIMEOUT_S", 0.5):
+            ipad = self.connect_wifi(pin=None)
+            for _ in range(30):
+                if ipad.disconnected.is_set():
+                    break
+                try:
+                    ipad.send(protocol.OP_CMD_ACK)
+                except OSError:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(ipad.disconnected.wait(3))
+
+    def test_tls_sessions_cannot_be_resumed(self) -> None:
+        self.assertEqual(self.identity.context.num_tickets, 0)
 
     def test_silent_connections_cannot_exhaust_the_server(self) -> None:
         idle = [socket.create_connection(("127.0.0.1", self.daemon.wifi_port)) for _ in range(8)]

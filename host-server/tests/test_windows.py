@@ -140,6 +140,13 @@ class TestWindowsInput(RecordedTestCase):
         self.assertTrue(flags & windows_input.MOUSE_VIRTUALDESK)
         self.assertEqual(self.user32.inputs[-1][1], windows_input.MOUSE_LEFTUP, "el botón quedó presionado")
 
+    def test_button_is_released_even_if_touch_fails(self) -> None:
+        self.input.handle_event(protocol.TOUCH_DOWN, 0.5, 0.5)
+        self.input.handle_multitouch(0, protocol.TOUCH_DOWN, 0.5, 0.5)
+        self.user32.accept_touch = False
+        self.input.close()
+        self.assertEqual(self.user32.inputs[-1][1], windows_input.MOUSE_LEFTUP)
+
     def test_scroll_directions(self) -> None:
         self.input.handle_event(protocol.TOUCH_SCROLL, 1.0, 1.0)
         wheel = [(flags, ctypes.c_int32(data).value) for _, flags, _, _, data in self.user32.inputs]
