@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from hid_keys import HID_TO_SCANCODE
@@ -87,10 +88,17 @@ class WindowsInput:
         self._contacts: dict[int, tuple[int, int]] = {}
         self._last_injection = 0.0
         self._left_is_down = False
-        self._touch_ready = bool(user32().InitializeTouchInjection(MAX_CONTACTS, TOUCH_FEEDBACK_NONE))
-        if not self._touch_ready:
-            print(f"[Input] ❌ Windows no permite inyectar toques (error {last_error()}).")
+        # Windows only accepts updates of a contact from the thread that put it down
+        self._touch_thread = ThreadPoolExecutor(1, thread_name_prefix="touch-inject")
+        self._touch_ready = self._touch_thread.submit(self._initialize_touch).result()
         self._ticker = _Ticker("touch-refresh", CONTACT_REFRESH_S, self._refresh_contacts)
+
+    @staticmethod
+    def _initialize_touch() -> bool:
+        if user32().InitializeTouchInjection(MAX_CONTACTS, TOUCH_FEEDBACK_NONE):
+            return True
+        print(f"[Input] ❌ Windows no permite inyectar toques (error {last_error()}).")
+        return False
 
     def _pixel(self, nx: float, ny: float) -> tuple[int, int]:
         monitor = self._monitor
@@ -131,10 +139,15 @@ class WindowsInput:
             radius = CONTACT_RADIUS_PX
             entry.rcContact = RECT(x - radius, y - radius, x + radius, y + radius)
         self._last_injection = time.monotonic()
-        if not user32().InjectTouchInput(len(frame), frame):
+        error = self._touch_thread.submit(self._send_frame, frame).result()
+        if error is not None:
             # Windows has already cancelled every contact; keeping them would fail all later frames
             self._contacts.clear()
-            raise OSError(f"InjectTouchInput falló (error {last_error()})")
+            raise OSError(f"InjectTouchInput falló (error {error})")
+
+    @staticmethod
+    def _send_frame(frame: ctypes.Array) -> int | None:
+        return None if user32().InjectTouchInput(len(frame), frame) else last_error()
 
     def _refresh_contacts(self) -> None:
         with self._lock:
@@ -195,6 +208,7 @@ class WindowsInput:
                 release()
             except OSError as exc:
                 print(f"[Input] {exc}")
+        self._touch_thread.shutdown()
 
 
 class WindowsKeyboard:

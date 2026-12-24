@@ -5,12 +5,15 @@ from __future__ import annotations
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
 from typing import Any, Callable
 
 SEND_TIMEOUT_S = 5.0
 _SEND_CHUNK = 64 * 1024
+# On Windows, shutting a socket down does not wake a select() on it, so waits have to look around
+_MAX_WAIT_S = 0.25 if sys.platform == "win32" else None
 
 
 class SocketChannel:
@@ -54,6 +57,8 @@ class SocketChannel:
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     raise TimeoutError("El par remoto no responde")
+                if _MAX_WAIT_S is not None:
+                    remaining = _MAX_WAIT_S if remaining is None else min(remaining, _MAX_WAIT_S)
                 if wait_write:
                     # Windows reports a failed connection through the "exceptional" set
                     select.select([], [fd], [fd], remaining)

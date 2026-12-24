@@ -248,6 +248,15 @@ class TestRealWindows(unittest.TestCase):
             thread.join(10)
             writer.close()
 
+    def test_held_finger_survives(self) -> None:
+        controller = windows_input.WindowsInput(choose_monitor(windows_display.list_monitors(), None))
+        self.addCleanup(controller.close)
+        controller.handle_multitouch(0, protocol.TOUCH_DOWN, 0.5, 0.5)
+        time.sleep(0.5)
+        self.assertIn(0, controller._contacts, "Windows canceló el contacto")
+        controller.handle_multitouch(0, protocol.TOUCH_MOVE, 0.55, 0.5)
+        controller.handle_multitouch(0, protocol.TOUCH_UP, 0.55, 0.5)
+
     def test_gstreamer_elements_exist(self) -> None:
         from gst_support import ensure_gst_initialized
 
