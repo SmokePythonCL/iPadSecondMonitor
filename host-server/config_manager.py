@@ -5,17 +5,23 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 DEFAULT_USB_PORT = 8888
 DEFAULT_WIFI_PORT = 8889
 
+_update_lock = threading.RLock()
+
 
 def get_config_dir() -> Path:
-    """Return XDG config directory for ipad-monitor."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
+    """Return the per-user config directory (XDG on Linux, APPDATA on Windows)."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return base / "ipad-monitor"
 
 
@@ -41,8 +47,8 @@ def load_config() -> dict[str, Any]:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 data = loaded
-        except (OSError, json.JSONDecodeError):
-            data = {}
+        except (OSError, ValueError) as exc:
+            print(f"[Config] {path} ilegible ({exc}); se generan valores nuevos, incluido el PIN.")
 
     changed = False
     if not isinstance(data.get("pin"), str) or not data["pin"]:
@@ -63,15 +69,20 @@ def load_config() -> dict[str, Any]:
     return data
 
 
+def write_private_file(path: Path, content: str) -> None:
+    """Replace a file atomically; it is never readable by other users, not even briefly."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.unlink(missing_ok=True)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    tmp_path.replace(path)
+
+
 def save_config(data: dict[str, Any]) -> None:
     """Persist config atomically with restrictive owner-only permissions."""
-    cfg_dir = get_config_dir()
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    path = cfg_dir / "config.json"
-    tmp_path = cfg_dir / "config.json.tmp"
-    tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    tmp_path.replace(path)
+    write_private_file(get_config_path(), json.dumps(data, indent=2) + "\n")
 
 
 def set_pin(new_pin: str) -> dict[str, Any]:
@@ -79,9 +90,10 @@ def set_pin(new_pin: str) -> dict[str, Any]:
     cleaned = new_pin.strip()
     if len(cleaned) < 4:
         raise ValueError("El PIN debe tener al menos 4 caracteres.")
-    cfg = load_config()
-    cfg["pin"] = cleaned
-    save_config(cfg)
+    with _update_lock:
+        cfg = load_config()
+        cfg["pin"] = cleaned
+        save_config(cfg)
     return cfg
 
 
@@ -96,11 +108,12 @@ def get_restore_token() -> str | None:
 
 def set_restore_token(token: str | None) -> None:
     """Save or clear the ScreenCast portal restore_token."""
-    cfg = load_config()
-    if token:
-        cfg["restore_token"] = token
-        cfg["restore_portal"] = "screencast"
-    else:
-        cfg.pop("restore_token", None)
-        cfg.pop("restore_portal", None)
-    save_config(cfg)
+    with _update_lock:
+        cfg = load_config()
+        if token:
+            cfg["restore_token"] = token
+            cfg["restore_portal"] = "screencast"
+        else:
+            cfg.pop("restore_token", None)
+            cfg.pop("restore_portal", None)
+        save_config(cfg)

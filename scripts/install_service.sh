@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TEMPLATE="$REPO_ROOT/linux-server/ipad-monitor.service"
+TEMPLATE="$REPO_ROOT/host-server/ipad-monitor.service"
 TARGET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 TARGET_FILE="$TARGET_DIR/ipad-monitor.service"
 
@@ -18,7 +18,7 @@ systemctl --user enable ipad-monitor.service
 systemctl --user restart ipad-monitor.service
 
 echo ""
-python3 "$REPO_ROOT/linux-server/host_daemon.py" --show-pin || true
+python3 "$REPO_ROOT/host-server/host_daemon.py" --show-pin || true
 echo ""
 if command -v ufw >/dev/null 2>&1; then
     echo "Nota firewall (UFW): si usas Wi-Fi y está bloqueado, ejecuta:"

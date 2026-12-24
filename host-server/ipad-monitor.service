@@ -5,8 +5,8 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-WorkingDirectory=@INSTALL_DIR@/linux-server
-ExecStart=/usr/bin/python3 @INSTALL_DIR@/linux-server/host_daemon.py --mode auto
+WorkingDirectory=@INSTALL_DIR@/host-server
+ExecStart=/usr/bin/python3 @INSTALL_DIR@/host-server/host_daemon.py --mode auto
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
