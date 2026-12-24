@@ -26,24 +26,28 @@ final class HardwareKeyboard {
 
     private var held: Set<UInt16> = []
     private var isCapturing = false
-    private var connectObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     func start() {
         guard !isCapturing else { return }
         isCapturing = true
-        connectObserver = NotificationCenter.default.addObserver(
-            forName: .GCKeyboardDidConnect, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.attach() }
-        }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.attach() }
+            },
+            center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.releaseAll() }
+            },
+        ]
         attach()
     }
 
     func stop() {
         guard isCapturing else { return }
         isCapturing = false
-        if let connectObserver { NotificationCenter.default.removeObserver(connectObserver) }
-        connectObserver = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = nil
         releaseAll()
     }

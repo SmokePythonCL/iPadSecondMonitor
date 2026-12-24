@@ -35,7 +35,8 @@ struct ContentView: View {
             switch phase {
             case .active: client.enterForeground()
             case .background: client.enterBackground()
-            default: break
+            case .inactive: client.resignActive()
+            @unknown default: break
             }
         }
         .onChange(of: client.isStreaming) { _, isStreaming in

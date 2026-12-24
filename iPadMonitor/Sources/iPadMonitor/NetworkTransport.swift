@@ -29,6 +29,12 @@ enum TransportEvent: Sendable {
     case fps(Double)
 }
 
+/// The certificate one connection presented. A late callback of a replaced connection writes to its own.
+private final class PeerIdentity: @unchecked Sendable {
+    static let fingerprintSize = 32
+    var fingerprint = Data()
+}
+
 /// Owns every socket. All of its state lives on `queue`, and events reach the main queue in order.
 final class NetworkTransport: @unchecked Sendable {
     private static let serviceType = "_ipadmonitor._tcp"
@@ -44,7 +50,10 @@ final class NetworkTransport: @unchecked Sendable {
     private var wifiBrowser: NWBrowser?
     private var connection: NWConnection?
     private var transport: ConnectionTransport = .none
-    private var peerFingerprint = Data()
+    private var peer = PeerIdentity()
+    private var hasAnsweredChallenge = false
+    private var isAuthenticated = false
+    private var lastHostStatus: String?
     private var receivedPing = false
     private var buffer = Data()
     private var frameCounter = 0
@@ -105,8 +114,9 @@ final class NetworkTransport: @unchecked Sendable {
 
     func connectWifi(to endpoint: NWEndpoint, label: String) {
         queue.async {
-            let connection = NWConnection(to: endpoint, using: self.wifiParameters())
-            self.attach(connection, transport: .wifi, label: label)
+            let peer = PeerIdentity()
+            let connection = NWConnection(to: endpoint, using: self.wifiParameters(identifying: peer))
+            self.attach(connection, transport: .wifi, label: label, peer: peer)
             self.queue.asyncAfter(deadline: .now() + Self.connectTimeout) { [weak connection] in
                 guard let connection, self.connection === connection, connection.state != .ready else {
                     return
@@ -122,6 +132,13 @@ final class NetworkTransport: @unchecked Sendable {
 
     func send(_ data: Data) {
         queue.async { self.connection?.send(content: data, completion: .idempotent) }
+    }
+
+    func answerChallenge(_ proof: Data) {
+        queue.async {
+            self.hasAnsweredChallenge = true
+            self.connection?.send(content: Data([MonitorOpcode.authResponse]) + proof, completion: .idempotent)
+        }
     }
 
     // MARK: - USB
@@ -168,7 +185,7 @@ final class NetworkTransport: @unchecked Sendable {
             incoming.cancel()
             return
         }
-        attach(incoming, transport: .usb, label: "Cable USB")
+        attach(incoming, transport: .usb, label: "Cable USB", peer: PeerIdentity())
     }
 
     private static func isLoopback(_ endpoint: NWEndpoint) -> Bool {
@@ -182,20 +199,22 @@ final class NetworkTransport: @unchecked Sendable {
 
     // MARK: - Wi-Fi
 
-    private func wifiParameters() -> NWParameters {
+    private func wifiParameters(identifying peer: PeerIdentity) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
+        // A resumed session does not present the certificate, so there would be nothing to check
+        sec_protocol_options_set_tls_resumption_enabled(tls.securityProtocolOptions, false)
         // The certificate is self-signed: it is accepted here and judged by its fingerprint before
         // the PIN is used. See MonitorClient.handleChallenge.
         sec_protocol_options_set_verify_block(
             tls.securityProtocolOptions,
-            { [weak self] _, trust, complete in
+            { _, trust, complete in
                 let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue())
-                guard let self, let leaf = (chain as? [SecCertificate])?.first else {
+                guard let leaf = (chain as? [SecCertificate])?.first else {
                     complete(false)
                     return
                 }
-                self.peerFingerprint = MonitorCrypto.fingerprint(ofCertificate: SecCertificateCopyData(leaf) as Data)
+                peer.fingerprint = MonitorCrypto.fingerprint(ofCertificate: SecCertificateCopyData(leaf) as Data)
                 complete(true)
             },
             queue
@@ -232,11 +251,14 @@ final class NetworkTransport: @unchecked Sendable {
 
     // MARK: - Connection
 
-    private func attach(_ newConnection: NWConnection, transport: ConnectionTransport, label: String) {
+    private func attach(_ newConnection: NWConnection, transport: ConnectionTransport, label: String, peer: PeerIdentity) {
         connection?.cancel()
         connection = newConnection
         self.transport = transport
-        peerFingerprint = Data()
+        self.peer = peer
+        hasAnsweredChallenge = false
+        isAuthenticated = false
+        lastHostStatus = nil
         receivedPing = false
         buffer = Data()
         frameCounter = 0
@@ -280,7 +302,9 @@ final class NetworkTransport: @unchecked Sendable {
             if let error {
                 self.dropConnection(reason: "Conexión perdida: \(error.localizedDescription)")
             } else if isComplete {
-                self.dropConnection(reason: "El PC cerró la conexión.")
+                // Before accepting us, the PC only hangs up after saying why
+                let explanation = self.isAuthenticated ? nil : self.lastHostStatus
+                self.dropConnection(reason: explanation ?? "El PC cerró la conexión.")
             } else if self.connection === current {
                 self.receive(on: current)
             }
@@ -309,7 +333,11 @@ final class NetworkTransport: @unchecked Sendable {
             }
         }
         // Removing the prefix once per read avoids moving the whole buffer for every packet
-        buffer = consumed == buffer.count ? Data() : Data(buffer.dropFirst(consumed))
+        if consumed == buffer.count {
+            buffer = Data()
+        } else if consumed > 0 {
+            buffer = Data(buffer.dropFirst(consumed))
+        }
     }
 
     private func parsePacket(at offset: Int) -> Packet {
@@ -326,7 +354,9 @@ final class NetworkTransport: @unchecked Sendable {
         case MonitorOpcode.statusText:
             guard let length = bytes(at: offset + 1, count: 2)?.readUInt16BE(offset: 0) else { return .incomplete }
             guard let text = bytes(at: offset + 3, count: Int(length)) else { return .incomplete }
-            emit(.status(String(decoding: text, as: UTF8.self)))
+            let status = String(decoding: text, as: UTF8.self)
+            lastHostStatus = status
+            emit(.status(status))
             return .complete(3 + Int(length))
         case MonitorOpcode.authChallengeOrResult:
             return parseAuth(at: offset)
@@ -354,11 +384,16 @@ final class NetworkTransport: @unchecked Sendable {
     private func parseAuth(at offset: Int) -> Packet {
         guard let status = bytes(at: offset + 1, count: 1)?.first else { return .incomplete }
         guard status == MonitorOpcode.authRequired else {
-            emit(.authResult(status == MonitorOpcode.authOK))
+            // The cable needs no PIN. Over Wi-Fi, a PC that accepts us without asking is an impostor.
+            guard transport == .usb || hasAnsweredChallenge else { return .corrupt }
+            hasAnsweredChallenge = false
+            isAuthenticated = status == MonitorOpcode.authOK
+            emit(.authResult(isAuthenticated))
             return .complete(2)
         }
         guard let nonce = bytes(at: offset + 2, count: 32) else { return .incomplete }
-        emit(.authChallenge(nonce: nonce, fingerprint: peerFingerprint))
+        guard peer.fingerprint.count == PeerIdentity.fingerprintSize else { return .corrupt }
+        emit(.authChallenge(nonce: nonce, fingerprint: peer.fingerprint))
         return .complete(34)
     }
 

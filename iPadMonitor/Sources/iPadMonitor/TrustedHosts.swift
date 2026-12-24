@@ -50,6 +50,12 @@ final class TrustedHosts {
         save()
     }
 
+    /// Forgets a PIN that stopped working, but not the PC.
+    func forgetPin(for fingerprint: Data) {
+        guard isTrusted(fingerprint) else { return }
+        trust(fingerprint, pin: "")
+    }
+
     private func save() {
         guard let data = try? JSONEncoder().encode(pins) else { return }
         let values: [CFString: Any] = [

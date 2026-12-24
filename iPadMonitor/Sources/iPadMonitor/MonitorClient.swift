@@ -64,6 +64,7 @@ final class MonitorClient: ObservableObject {
     /// The PC to go back to after losing Wi-Fi. Cleared when the user leaves on purpose.
     private var wifiTarget: WifiTarget?
     private var wasAuthenticated = false
+    private var isInBackground = false
     private var reconnectAttempt = 0
     private var reconnectTask: Task<Void, Never>?
     private var challenge: Challenge?
@@ -92,13 +93,21 @@ final class MonitorClient: ObservableObject {
 
     // MARK: - App lifecycle
 
+    /// Control Center or the app switcher took over, and they swallow the release of held keys.
+    func resignActive() {
+        hardwareKeyboard.releaseAll()
+    }
+
     func enterBackground() {
+        isInBackground = true
         reconnectTask?.cancel()
         endStreamingUI()
         transport.suspend()
     }
 
     func enterForeground() {
+        guard isInBackground else { return }
+        isInBackground = false
         transport.resume()
         // USB comes back by itself: the PC connects as soon as the listener is up
         if wifiTarget != nil && !isHostConnected {
@@ -114,6 +123,7 @@ final class MonitorClient: ObservableObject {
         case .status(let text):
             statusMessage = text
         case .connecting(let newTransport, let label):
+            endStreamingUI()
             activeTransport = newTransport
             connectedHostName = label
             isHostConnected = false
@@ -122,7 +132,9 @@ final class MonitorClient: ObservableObject {
             usedSavedPin = false
             clearChallenge()
             if newTransport == .usb {
+                // The cable takes over; going back to Wi-Fi later would get in its way
                 cancelReconnect()
+                wifiTarget = nil
             } else {
                 statusMessage = "Conectando con \(label)…"
             }
@@ -182,6 +194,9 @@ final class MonitorClient: ObservableObject {
     }
 
     private func handleRejectedPin() {
+        // Trying the same PIN again would only get this iPad locked out
+        cancelReconnect()
+        if let submitted { trustedHosts.forgetPin(for: submitted.fingerprint) }
         challenge = nil
         submitted = nil
         pinPromptMessage = "PIN incorrecto. Revisa el PIN en tu PC."
@@ -218,7 +233,7 @@ final class MonitorClient: ObservableObject {
 
     private func handleFrame(_ payload: VideoFramePayload) {
         // Frames still in flight after stopping must not bring the stream back
-        guard wantsStream else { return }
+        guard wantsStream, isHostConnected else { return }
         if !isStreaming {
             isStreaming = true
             hardwareKeyboard.start()
@@ -278,6 +293,8 @@ final class MonitorClient: ObservableObject {
     }
 
     private func reconnectWifi() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         guard let wifiTarget, activeTransport == .none else { return }
         isReconnecting = true
         transport.connectWifi(to: wifiTarget.endpoint, label: wifiTarget.label)
@@ -314,7 +331,7 @@ final class MonitorClient: ObservableObject {
         submitted = (challenge.fingerprint, pin)
         pinPromptMessage = ""
         let proof = MonitorCrypto.hmacProof(pin: pin, nonce: challenge.nonce, fingerprint: challenge.fingerprint)
-        transport.send(Data([MonitorOpcode.authResponse]) + proof)
+        transport.answerChallenge(proof)
     }
 
     // MARK: - Screen

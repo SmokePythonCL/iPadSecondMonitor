@@ -5,6 +5,7 @@ import Foundation
 final class PCMStreamAudioPlayer: @unchecked Sendable {
     private static let bytesPerFrame = 4  // 2 channels * 2 bytes (S16LE)
     private static let maxPendingBuffers = 6
+    private static let maxStartAttempts = 6
 
     private let queue = DispatchQueue(label: "com.SmokePythonCL.iPadMonitor.audio", qos: .userInteractive)
     private let format = AVAudioFormat(
@@ -65,7 +66,7 @@ final class PCMStreamAudioPlayer: @unchecked Sendable {
         engine.stop()
     }
 
-    private func restart() {
+    private func restart(attempt: Int = 1) {
         halt()
         guard isWanted else { return }
         // A fresh engine picks up the new route; the old one may be unusable after a media reset
@@ -83,7 +84,15 @@ final class PCMStreamAudioPlayer: @unchecked Sendable {
             player.play()
             isRunning = true
         } catch {
-            print("Audio no disponible: \(error.localizedDescription)")
+            // Right after a call or a route change the session can refuse for a moment
+            guard attempt < Self.maxStartAttempts else {
+                print("Audio no disponible: \(error.localizedDescription)")
+                return
+            }
+            let failedGeneration = generation
+            queue.asyncAfter(deadline: .now() + 0.5 * Double(attempt)) {
+                if self.isWanted && self.generation == failedGeneration { self.restart(attempt: attempt + 1) }
+            }
         }
     }
 

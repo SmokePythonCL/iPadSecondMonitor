@@ -291,7 +291,8 @@ final class StreamDisplayView: UIView {
             return
         }
         if suppressCurrentTouch {
-            suppressCurrentTouch = false
+            // A finger still down after a scroll must not start moving the pointer
+            suppressCurrentTouch = Self.hasFingersDown(event)
             return
         }
         guard let touch = touches.first else { return }
@@ -313,11 +314,16 @@ final class StreamDisplayView: UIView {
             return
         }
         if suppressCurrentTouch {
-            suppressCurrentTouch = false
+            // A finger still down after a scroll must not start moving the pointer
+            suppressCurrentTouch = Self.hasFingersDown(event)
             return
         }
         guard let touch = touches.first else { return }
         sendTouch(touch, type: TouchActionType.up)
+    }
+
+    private static func hasFingersDown(_ event: UIEvent?) -> Bool {
+        event?.allTouches?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
     }
 
     private func allocateSlot(for touch: UITouch) -> UInt8? {

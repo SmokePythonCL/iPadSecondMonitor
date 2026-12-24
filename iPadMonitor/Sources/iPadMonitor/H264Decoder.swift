@@ -57,6 +57,9 @@ final class H264StreamDecoder {
         if (spsChanged || ppsChanged || formatDescription == nil),
            let spsData = sps,
            let ppsData = pps {
+            // Whatever follows belongs to the new parameters and needs its own keyframe
+            formatDescription = nil
+            needsKeyframe = true
             if let desc = createFormatDescription(sps: spsData, pps: ppsData) {
                 formatDescription = desc
                 let dims = CMVideoFormatDescriptionGetDimensions(desc)
