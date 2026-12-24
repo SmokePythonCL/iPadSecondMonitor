@@ -250,6 +250,19 @@ class TestLinux(unittest.TestCase):
         self.assertEqual(pactl.call_args_list[1:], [mock.call("unload-module", "42")])
 
 
+@unittest.skipUnless(LINUX and os.environ.get("DBUS_SESSION_BUS_ADDRESS"), "requiere un bus de sesión")
+class TestPrivateBus(unittest.TestCase):
+    def test_closing_it_does_not_end_the_process(self) -> None:
+        code = (
+            "import sys, time; sys.path.insert(0, sys.argv[1]); import linux_portal, linux_dbus; "
+            "linux_portal.ensure_glib_loop()\n"
+            "with linux_dbus.private_session_bus() as bus: bus.get_unique_name()\n"
+            "time.sleep(0.5); print('vivo')"
+        )
+        result = subprocess.run([sys.executable, "-c", code, str(SERVER_DIR)], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "vivo"), result.stderr)
+
+
 def _has_xkbcommon() -> bool:
     if not LINUX:
         return False

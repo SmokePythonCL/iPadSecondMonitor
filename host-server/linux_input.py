@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Any
 
+from linux_dbus import private_session_bus
 from linux_uinput import EV_ABS, EV_KEY, EV_REL, UinputDevice
 from protocol import TOUCH_DOWN, TOUCH_MOVE, TOUCH_RIGHT_CLICK, TOUCH_SCROLL, TOUCH_UP
 
@@ -37,31 +39,26 @@ def bind_kwin_output_async(device_name: str, output_name: str) -> None:
 
     def _worker() -> None:
         try:
-            import dbus
-
-            bus = dbus.SessionBus(private=True)
-            try:
+            with private_session_bus() as bus:
                 _bind_kwin_output(bus, device_name, output_name)
-            finally:
-                bus.close()
         except Exception as exc:
             print(f"[Input] Aviso vinculando '{device_name}' a la pantalla virtual: {exc}")
 
     threading.Thread(target=_worker, name="kwin-input-bind", daemon=True).start()
 
 
-def _bind_kwin_output(bus: object, device_name: str, output_name: str) -> None:
+def _bind_kwin_output(bus: Any, device_name: str, output_name: str) -> None:
     import dbus
 
     device_iface = "org.kde.KWin.InputDevice"
     manager = dbus.Interface(
-        bus.get_object("org.kde.KWin", "/org/kde/KWin/InputDevice"),  # type: ignore[attr-defined]
+        bus.get_object("org.kde.KWin", "/org/kde/KWin/InputDevice"),
         "org.freedesktop.DBus.Properties",
     )
     for _ in range(25):
         for sys_name in manager.Get("org.kde.KWin.InputDeviceManager", "devicesSysNames"):
             device = dbus.Interface(
-                bus.get_object("org.kde.KWin", f"/org/kde/KWin/InputDevice/{sys_name}"),  # type: ignore[attr-defined]
+                bus.get_object("org.kde.KWin", f"/org/kde/KWin/InputDevice/{sys_name}"),
                 "org.freedesktop.DBus.Properties",
             )
             if str(device.Get(device_iface, "name")) != device_name:

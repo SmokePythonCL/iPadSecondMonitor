@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from hid_keys import HID_TO_EVDEV
+from linux_dbus import private_session_bus
 from linux_uinput import EV_KEY, UinputDevice
 
 KEYBOARD_NAME = "iPad Virtual Keyboard"
@@ -134,24 +135,17 @@ def _kde_layout() -> tuple[str, str] | None:
     """Ask Plasma for the layout in use right now, as (layout, variant)."""
     try:
         import dbus
-        import dbus.mainloop
-
-        # A private connection keeps this thread away from the one the GLib loop is dispatching
-        bus = dbus.SessionBus(private=True, mainloop=dbus.mainloop.NULL_MAIN_LOOP)
     except ImportError:
         return None
-    except dbus.DBusException:
-        return None
     try:
-        layouts = dbus.Interface(
-            bus.get_object("org.kde.keyboard", "/Layouts", introspect=False), "org.kde.KeyboardLayouts"
-        )
-        index = int(layouts.getLayout())
-        layout = str(layouts.getLayoutsList()[index][0])
+        with private_session_bus() as bus:
+            layouts = dbus.Interface(
+                bus.get_object("org.kde.keyboard", "/Layouts", introspect=False), "org.kde.KeyboardLayouts"
+            )
+            index = int(layouts.getLayout())
+            layout = str(layouts.getLayoutsList()[index][0])
     except (dbus.DBusException, IndexError):
         return None
-    finally:
-        bus.close()
     variants = _kde_variants()
     return layout, variants[index] if index < len(variants) else ""
 
