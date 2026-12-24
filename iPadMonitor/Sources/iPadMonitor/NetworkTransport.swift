@@ -51,6 +51,7 @@ final class NetworkTransport: @unchecked Sendable {
     private var connection: NWConnection?
     private var transport: ConnectionTransport = .none
     private var peer = PeerIdentity()
+    private var pendingNonce: Data?
     private var hasAnsweredChallenge = false
     private var isAuthenticated = false
     private var lastHostStatus: String?
@@ -134,8 +135,11 @@ final class NetworkTransport: @unchecked Sendable {
         queue.async { self.connection?.send(content: data, completion: .idempotent) }
     }
 
-    func answerChallenge(_ proof: Data) {
+    /// Answers one specific challenge. By now another connection may have replaced the one that asked.
+    func answerChallenge(_ nonce: Data, with proof: Data) {
         queue.async {
+            guard self.pendingNonce == nonce else { return }
+            self.pendingNonce = nil
             self.hasAnsweredChallenge = true
             self.connection?.send(content: Data([MonitorOpcode.authResponse]) + proof, completion: .idempotent)
         }
@@ -256,6 +260,7 @@ final class NetworkTransport: @unchecked Sendable {
         connection = newConnection
         self.transport = transport
         self.peer = peer
+        pendingNonce = nil
         hasAnsweredChallenge = false
         isAuthenticated = false
         lastHostStatus = nil
@@ -393,6 +398,7 @@ final class NetworkTransport: @unchecked Sendable {
         }
         guard let nonce = bytes(at: offset + 2, count: 32) else { return .incomplete }
         guard peer.fingerprint.count == PeerIdentity.fingerprintSize else { return .corrupt }
+        pendingNonce = nonce
         emit(.authChallenge(nonce: nonce, fingerprint: peer.fingerprint))
         return .complete(34)
     }

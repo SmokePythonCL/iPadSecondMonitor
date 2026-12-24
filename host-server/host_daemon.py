@@ -96,8 +96,11 @@ class HostDaemon:
     def _on_usb_connected(self, sock: socket.socket, label: str) -> None:
         channel = SocketChannel(sock)
         writer = PacketWriter(channel)
-        writer.send_auth_result(True)
-        self.serve(channel, writer, label, USB_PEER, is_wifi=False)
+        try:
+            writer.send_auth_result(True)
+            self.serve(channel, writer, label, USB_PEER, is_wifi=False)
+        finally:
+            channel.close()
 
     def _on_wifi_authenticated(self, channel: SocketChannel, writer: PacketWriter, address: str) -> None:
         self.serve(channel, writer, f"Wi-Fi ({address})", address, is_wifi=True)

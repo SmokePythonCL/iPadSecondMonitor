@@ -79,6 +79,10 @@ class SocketChannel:
             except OSError:
                 pass
 
+    def handshake(self, timeout: float) -> None:
+        """Complete a TLS handshake within ``timeout`` overall, which a blocking one cannot promise."""
+        self._run(self._sock.do_handshake, timeout, waits_to_write=False)  # type: ignore[attr-defined]
+
     def recv_exact(self, n: int, timeout: float | None = None) -> bytes:
         """Read exactly n bytes, or raise ConnectionError on EOF.
 

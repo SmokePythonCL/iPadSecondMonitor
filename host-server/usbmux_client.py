@@ -286,7 +286,10 @@ class UsbmuxWatcher:
             backoff = min(MAX_BACKOFF_S, backoff + 1.0)
 
     def _try_device(self, device_id: int) -> bool:
-        """Connect and serve the whole session. Returns False if the app is not listening."""
+        """Connect and serve the whole session, which then owns the tunnel.
+
+        Returns False if the app is not listening.
+        """
         if self._stop_event.is_set() or self._is_busy():
             return False
         tunnel = connect_usb_port(device_id, self.usb_port)
@@ -297,6 +300,4 @@ class UsbmuxWatcher:
         except Exception:
             # This thread is the only way in over USB, so no session may take it down
             traceback.print_exc()
-        finally:
-            tunnel.close()
         return True

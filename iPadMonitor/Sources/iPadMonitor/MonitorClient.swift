@@ -219,6 +219,8 @@ final class MonitorClient: ObservableObject {
 
     private func handleDisconnected(_ reason: String) {
         let lostWifi = activeTransport == .wifi && wifiTarget != nil && (wasAuthenticated || isReconnecting)
+        // A PC that never accepted us is not one to go back to
+        if activeTransport == .wifi && !lostWifi { wifiTarget = nil }
         activeTransport = .none
         connectedHostName = ""
         isHostConnected = false
@@ -278,6 +280,8 @@ final class MonitorClient: ObservableObject {
     private func scheduleReconnect() {
         guard wifiTarget != nil, reconnectAttempt < Self.reconnectDelays.count else {
             isReconnecting = false
+            wifiTarget = nil
+            wantsStream = false
             statusMessage = "No se pudo recuperar la conexión. Vuelve a conectar cuando tu PC esté disponible."
             return
         }
@@ -331,7 +335,7 @@ final class MonitorClient: ObservableObject {
         submitted = (challenge.fingerprint, pin)
         pinPromptMessage = ""
         let proof = MonitorCrypto.hmacProof(pin: pin, nonce: challenge.nonce, fingerprint: challenge.fingerprint)
-        transport.answerChallenge(proof)
+        transport.answerChallenge(challenge.nonce, with: proof)
     }
 
     // MARK: - Screen

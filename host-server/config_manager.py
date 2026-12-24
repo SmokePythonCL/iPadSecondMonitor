@@ -40,14 +40,14 @@ def generate_short_pin() -> str:
             return pin
 
 
-def _read_config(path: Path) -> dict[str, Any]:
-    """Read the saved values. An unreadable file raises instead of being taken for an empty one."""
+def _read_config(path: Path) -> dict[str, Any] | None:
+    """Read the saved values, or None if there are none. An unreadable file raises instead of being taken for an empty one."""
     for attempt in range(_READ_ATTEMPTS):
         try:
             content = path.read_text(encoding="utf-8")
             break
         except FileNotFoundError:
-            return {}
+            return None
         except OSError:
             # Windows refuses access for an instant while another process replaces the file
             if attempt == _READ_ATTEMPTS - 1:
@@ -60,15 +60,19 @@ def _read_config(path: Path) -> dict[str, Any]:
     except ValueError:
         pass
     backup = path.with_name(path.name + ".bak")
-    path.replace(backup)
+    try:
+        path.replace(backup)
+    except FileNotFoundError:
+        return None  # Another process set it aside first
     print(f"[Config] {path} estaba dañado; se guardó en {backup} y se generan valores nuevos, incluido el PIN.")
-    return {}
+    return None
 
 
 def load_config() -> dict[str, Any]:
     """Load persisted configuration or initialize defaults with a secure PIN."""
     path = get_config_path()
-    data = _read_config(path)
+    saved = _read_config(path)
+    data = saved or {}
 
     changed = False
     if not isinstance(data.get("pin"), str) or not data["pin"]:
@@ -85,7 +89,7 @@ def load_config() -> dict[str, Any]:
         changed = True
 
     if changed:
-        if path.exists():
+        if saved is not None:
             save_config(data)
         elif not write_private_file(path, _serialize(data), replace=False):
             return load_config()  # Another process created it first, and its PIN is the valid one

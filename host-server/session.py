@@ -220,7 +220,8 @@ class ActiveSession:
 
     def _handle_start(self) -> None:
         width, height, _scale, codec_pref = struct.unpack(">IIfB", self._body(13))
-        self._stop_media()
+        if not self._stop_media():
+            return
         if not (0 < width <= MAX_SCREEN_SIDE and 0 < height <= MAX_SCREEN_SIDE):
             self._writer.send_stream_stopped()
             self._writer.send_status("El iPad envió una resolución no válida.")
@@ -260,10 +261,13 @@ class ActiveSession:
                 self._input_error_logged = True
                 traceback.print_exc()
 
-    def _stop_media(self) -> None:
+    def _stop_media(self) -> bool:
+        """Stop audio and video. Returns False, dropping the client, if the capture is stuck."""
         self._audio.stop()
         media, self._media = self._media, None
         if media is not None and not media.stop():
             # Starting over now would mix two streams in one connection
             print("[Sesión] La captura no terminó de cerrarse; se corta la conexión.")
             self._writer.close()
+            return False
+        return True

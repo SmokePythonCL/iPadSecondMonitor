@@ -71,6 +71,15 @@ class TestConfig(unittest.TestCase):
         config_manager.load_config()
         self.assertEqual((self.directory / "config.json.bak").read_text(), "{roto")
 
+    def test_file_created_meanwhile_wins(self) -> None:
+        def other_process_first(*_args: object, **_options: object) -> str:
+            with mock.patch.object(config_manager, "generate_short_pin", return_value="7351"):
+                config_manager.load_config()
+            return "1234"
+
+        with mock.patch.object(config_manager, "generate_short_pin", side_effect=other_process_first):
+            self.assertEqual(config_manager.load_config()["pin"], "7351")
+
     def test_processes_starting_together_agree(self) -> None:
         code = (
             "import sys; sys.path.insert(0, sys.argv[1]); import config_manager, tls_identity; "
@@ -169,6 +178,10 @@ class TestPinGuard(unittest.TestCase):
             self.fail(f"10.0.0.{index}", 1)
             self.now += 86_400
         self.assertEqual(self.guard.seconds_locked("10.0.0.99"), 0)
+
+    def test_lock_survives_endless_guessing(self) -> None:
+        self.fail("a", 2000)
+        self.assertEqual(self.guard.seconds_locked("a"), PinGuard.MAX_LOCK_S)
 
     def test_strangers_cannot_lock_out_a_known_ipad(self) -> None:
         self.guard.record_success("ipad")

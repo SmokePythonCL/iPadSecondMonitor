@@ -99,7 +99,7 @@ class PinGuard:
                 entry.count += 1
                 entry.last = now
                 if entry.count >= limit:
-                    lock = min(self.MAX_LOCK_S, self.BASE_LOCK_S * 2.0 ** (entry.count - limit))
+                    lock = min(self.MAX_LOCK_S, self.BASE_LOCK_S * 2.0 ** min(entry.count - limit, 10))
                     entry.locked_until = now + lock
 
     def record_success(self, address: str) -> None:
@@ -223,13 +223,21 @@ class WifiServer:
             while time.monotonic() < deadline and client.recv(4096):
                 pass
             return None
-        return SocketChannel(self._identity.context.wrap_socket(client, server_side=True))
+        tls = self._identity.context.wrap_socket(client, server_side=True, do_handshake_on_connect=False)
+        channel = SocketChannel(tls)
+        try:
+            channel.handshake(HANDSHAKE_TIMEOUT_S)
+        except BaseException:
+            channel.close()
+            raise
+        return channel
 
     def _authenticate(self, channel: SocketChannel, writer: PacketWriter, address: str) -> bool:
         # An iPad switching from USB to Wi-Fi needs a moment to leave its previous session
         busy_until = time.monotonic() + BUSY_GRACE_S
         while self._is_busy_for(address) and time.monotonic() < busy_until:
-            self._stop_event.wait(0.1)
+            if self._stop_event.wait(0.1):
+                return False
         if self._is_busy_for(address):
             writer.send_status("Ya hay otro iPad conectado a este PC.")
             return False

@@ -104,6 +104,21 @@ class TestStreaming(DaemonTestCase):
         self.assertEqual(ipad.frames(), 0)
         self.assertAllReleased()
 
+    def test_stuck_capture_is_never_doubled(self) -> None:
+        ipad = self.connect_usb()
+        ipad.start_screen()
+        self.assertEventually(lambda: ipad.frames() > 1)
+        real_stop = session.MediaRun.stop
+
+        def stuck(run: session.MediaRun) -> bool:
+            real_stop(run)
+            return False
+
+        with mock.patch.object(session.MediaRun, "stop", stuck):
+            ipad.start_screen()
+            self.assertTrue(ipad.disconnected.wait(5))
+        self.assertEqual(len(self.backend.captures), 1)
+
     def test_reset_portal_stops_the_stream(self) -> None:
         ipad = self.connect_usb()
         ipad.start_screen()
@@ -316,6 +331,16 @@ class TestWifi(DaemonTestCase):
                     break
                 time.sleep(0.1)
             self.assertTrue(ipad.disconnected.wait(3))
+
+    def test_dripped_handshake_hits_the_deadline(self) -> None:
+        with mock.patch.object(wifi_server, "HANDSHAKE_TIMEOUT_S", 0.5):
+            with socket.create_connection(("127.0.0.1", self.daemon.wifi_port), timeout=5) as slow:
+                slow.sendall(b"\x16\x03\x01\x40\x00")
+                started = time.monotonic()
+                with self.assertRaises(OSError):
+                    while time.monotonic() - started < 4:
+                        slow.sendall(b"\x00")
+                        time.sleep(0.1)
 
     def test_tls_sessions_cannot_be_resumed(self) -> None:
         self.assertEqual(self.identity.context.num_tickets, 0)
