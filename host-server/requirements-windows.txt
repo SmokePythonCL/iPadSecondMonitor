@@ -1,0 +1,4 @@
+# Requires 64-bit Python 3.13: gstreamer-python has no Windows wheels for other versions.
+gstreamer-bundle~=1.28.10
+zeroconf~=0.154
+cryptography>=44

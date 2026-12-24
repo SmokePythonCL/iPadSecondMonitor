@@ -1,6 +1,6 @@
 [Unit]
 Description=iPad Second Monitor Host Daemon (USB + Wi-Fi)
-After=graphical-session.target default.target avahi-daemon.service
+After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
@@ -8,6 +8,7 @@ Type=simple
 WorkingDirectory=@INSTALL_DIR@/host-server
 ExecStart=/usr/bin/python3 @INSTALL_DIR@/host-server/host_daemon.py --mode auto
 Restart=on-failure
+TimeoutStopSec=30
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
 PassEnvironment=WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP DBUS_SESSION_BUS_ADDRESS

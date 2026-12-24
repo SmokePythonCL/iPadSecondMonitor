@@ -12,7 +12,7 @@ import threading
 
 from backend import HostBackend, create_backend
 from channel import SocketChannel
-from config_manager import load_config, set_pin
+from config_manager import get_config_dir, load_config, set_pin
 from protocol import PacketWriter
 from session import ActiveSession
 from tls_identity import HostIdentity, IdentityError, load_identity
@@ -174,17 +174,21 @@ def _show_pin(cfg: dict, wifi_port: int) -> None:
         print(f"Huella del PC    : no disponible ({exc})")
 
 
-def _use_utf8_output() -> None:
+def _prepare_output() -> None:
+    if sys.stdout is None:
+        # pythonw.exe, used to start with Windows, has no console
+        sys.stdout = sys.stderr = open(get_config_dir() / "daemon.log", "w", encoding="utf-8", buffering=1)
+        return
     # Windows consoles default to a legacy code page that cannot print these messages
     for stream in (sys.stdout, sys.stderr):
-        if stream is not None and hasattr(stream, "reconfigure"):
+        if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
 
 def main() -> int:
-    _use_utf8_output()
-    args = parse_args()
     cfg = load_config()
+    _prepare_output()
+    args = parse_args()
     wifi_port = args.wifi_port or int(cfg["wifi_port"])
 
     if args.set_pin is not None:
